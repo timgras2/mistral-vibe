@@ -107,6 +107,15 @@ _NO_SDK_RETRIES = RetryConfig(
 )
 
 
+def _top_p_for(route: LocalModelRoute) -> float | None:
+    # Mistral rejects top_p alongside greedy sampling (temperature=0, API
+    # error 3054 "top_p must be 1 when using greedy sampling"): omit it there
+    # rather than forcing it to 1.
+    if route.top_p is not None and route.temperature != 0:
+        return route.top_p
+    return None
+
+
 async def execute_mistral_completion(
     messages: list[RustMessage],
     tools: Sequence[RustToolDefinition],
@@ -178,8 +187,8 @@ async def execute_mistral_completion(
             kwargs["reasoning_effort"] = reasoning_wire_value(
                 WireFormat.MISTRAL, thinking
             )
-        if route.top_p is not None:
-            kwargs["top_p"] = route.top_p
+        if (top_p := _top_p_for(route)) is not None:
+            kwargs["top_p"] = top_p
         if (max_tokens := config.output_token_cap(route)) is not None:
             kwargs["max_tokens"] = max_tokens
         if metadata:
