@@ -390,6 +390,8 @@ mod paste_path;
 mod paste_path_list;
 #[path = "units/paste_probe.rs"]
 mod paste_probe;
+#[path = "units/paths.rs"]
+mod paths;
 #[path = "units/paused_queue_commands.rs"]
 mod paused_queue_commands;
 #[path = "units/pending_commands.rs"]

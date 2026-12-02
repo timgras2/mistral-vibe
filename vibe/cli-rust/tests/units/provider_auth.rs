@@ -265,3 +265,50 @@ fn env_file_path_renders_literally() {
         "{text}"
     );
 }
+
+#[test]
+fn env_file_display_abbreviates_home_posix() {
+    use vibe_rs::commands::provider_auth::env_file_display_with;
+    assert_eq!(
+        env_file_display_with("/home/ana/.vibe/.env", Some("/home/ana"), false),
+        "~/.vibe/.env"
+    );
+    assert_eq!(
+        env_file_display_with("/home/ana", Some("/home/ana"), false),
+        "~"
+    );
+    assert_eq!(
+        env_file_display_with("/home/anarchy/.env", Some("/home/ana"), false),
+        "/home/anarchy/.env"
+    );
+    assert_eq!(
+        env_file_display_with("/home/ana/.vibe/.env", None, false),
+        "/home/ana/.vibe/.env"
+    );
+}
+
+#[test]
+fn env_file_display_abbreviates_home_windows_mixed_separators() {
+    use vibe_rs::commands::provider_auth::env_file_display_with;
+    // Upstream #1406: a mixed-separator `.env` path under home must abbreviate.
+    assert_eq!(
+        env_file_display_with("C:/Users/Ana/.vibe/.env", Some("C:\\Users\\Ana"), true),
+        "~/.vibe/.env"
+    );
+    assert_eq!(
+        env_file_display_with("C:\\Users\\Ana\\.vibe\\.env", Some("C:\\Users\\Ana"), true),
+        "~/.vibe/.env"
+    );
+    assert_eq!(
+        env_file_display_with("c:\\users\\ana", Some("C:\\Users\\Ana"), true),
+        "~"
+    );
+    assert_eq!(
+        env_file_display_with("C:\\Users\\Anarchy\\.env", Some("C:\\Users\\Ana"), true),
+        "C:\\Users\\Anarchy\\.env"
+    );
+    assert_eq!(
+        env_file_display_with("D:\\work\\.env", Some("C:\\Users\\Ana"), true),
+        "D:\\work\\.env"
+    );
+}

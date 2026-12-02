@@ -32,26 +32,68 @@ pub fn dangerous_directory_reason_at(path: &Path, home: &Path) -> Option<String>
     ];
     dangerous
         .iter()
-        .find(|(danger, _)| danger.as_path() == path)
+        .find(|(danger, _)| {
+            if cfg!(windows) {
+                danger
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&path.to_string_lossy())
+            } else {
+                danger.as_path() == path
+            }
+        })
         .map(|(_, description)| format!("You are in the {description}"))
 }
 
-/// The dangerous-directory check over the resolved cwd and `$HOME`.
+/// The dangerous-directory check over the resolved cwd and the user's home.
 pub fn dangerous_directory_reason() -> Option<String> {
     let cwd = std::env::current_dir().ok()?;
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let home = user_home()?;
     dangerous_directory_reason_at(&cwd, &home)
 }
 
-/// Replace a leading `$HOME` with `~`.
+/// Replace a leading home directory with `~`.
 pub fn collapse_home(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path == home => "~".to_string(),
-        Ok(home) if !home.is_empty() => match path.strip_prefix(&format!("{home}/")) {
-            Some(rest) => format!("~/{rest}"),
-            None => path.to_string(),
-        },
-        _ => path.to_string(),
+    let home = user_home().map(|home| home.to_string_lossy().into_owned());
+    collapse_home_with(path, home.as_deref(), cfg!(windows))
+}
+
+/// Same abbreviation over an injected home and platform, for testability.
+/// On Windows the prefix match is case-insensitive (the filesystem is) and
+/// both `\` and `/` count as the separator; the label keeps the conventional
+/// `~/` spelling.
+pub fn collapse_home_with(path: &str, home: Option<&str>, windows: bool) -> String {
+    let Some(home) = home.filter(|home| !home.is_empty()) else {
+        return path.to_string();
+    };
+    if windows {
+        // Separators are interchangeable on Windows, so compare with both
+        // normalized to `/` (a 1:1 mapping, so indices still line up).
+        let path_n = path.replace('\\', "/");
+        let home_n = home.replace('\\', "/");
+        if path_n.eq_ignore_ascii_case(&home_n) {
+            return "~".to_string();
+        }
+        if strip_prefix_ignore_case(&path_n, &format!("{home_n}/")).is_some() {
+            return format!("~/{}", path[home.len() + 1..].replace('\\', "/"));
+        }
+        return path.to_string();
+    }
+    if path == home {
+        return "~".to_string();
+    }
+    match path.strip_prefix(&format!("{home}/")) {
+        Some(rest) => format!("~/{rest}"),
+        None => path.to_string(),
+    }
+}
+
+/// ASCII-case-insensitive `str::strip_prefix`, for Windows path comparison.
+pub fn strip_prefix_ignore_case<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = path.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        Some(&path[prefix.len()..])
+    } else {
+        None
     }
 }
 

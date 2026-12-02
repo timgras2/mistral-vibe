@@ -34,6 +34,11 @@ logger = logging.getLogger(__name__)
 # gateway relays request `_meta` to every connector's server, third-party ones included.
 _SESSION_ID_CONNECTOR_ALIASES = frozenset({"mistral_mcp"})
 
+# Bounded retry for gateway failures the gateway itself marks retryable.
+_GATEWAY_MAX_ATTEMPTS = 3
+_GATEWAY_BACKOFF_S = 1.0
+_GATEWAY_MAX_RETRY_AFTER_S = 30
+
 
 class ConnectorRuntime:
     def __init__(
@@ -285,24 +290,44 @@ class ConnectorRuntime:
                 raise ConnectorRuntimeFailure(
                     "connector_stale_route", "Connector tool route is stale"
                 )
-        try:
-            return await self._gateway.call(
-                raw_connector_id=route.raw_connector_id,
-                remote_tool_name=route.remote_tool_name,
-                arguments=arguments,
-                session_id=self._session_id_for(route.raw_connector_id),
-            )
-        except asyncio.CancelledError:
-            raise
-        except ConnectorRuntimeFailure as exc:
-            if exc.code != "connector_authorization_required":
+        attempt = 0
+        while True:
+            try:
+                return await self._gateway.call(
+                    raw_connector_id=route.raw_connector_id,
+                    remote_tool_name=route.remote_tool_name,
+                    arguments=arguments,
+                    session_id=self._session_id_for(route.raw_connector_id),
+                )
+            except asyncio.CancelledError:
                 raise
-            await self._quarantine_authorization_rejection(
-                group_name=group_name,
-                tool_name=tool_name,
-                route_revision=route.route_revision,
-            )
-            raise
+            except ConnectorRuntimeFailure as exc:
+                if exc.code == "connector_authorization_required":
+                    await self._quarantine_authorization_rejection(
+                        group_name=group_name,
+                        tool_name=tool_name,
+                        route_revision=route.route_revision,
+                    )
+                    raise
+                attempt += 1
+                if not exc.retryable or attempt >= _GATEWAY_MAX_ATTEMPTS:
+                    raise
+                # The gateway marks rate-limit, timeout and transport failures
+                # retryable (429 may carry a Retry-After hint); a transient
+                # blip should not reach the model as a hard tool error.
+                delay = _GATEWAY_BACKOFF_S * attempt
+                if exc.retry_after_s is not None:
+                    delay = max(
+                        delay, min(exc.retry_after_s, _GATEWAY_MAX_RETRY_AFTER_S)
+                    )
+                logger.info(
+                    "Connector gateway call failed (%s), retrying in %.1fs (attempt %d/%d)",
+                    exc.code,
+                    delay,
+                    attempt + 1,
+                    _GATEWAY_MAX_ATTEMPTS,
+                )
+                await asyncio.sleep(delay)
 
     async def publish_pending_authorization(
         self, *, group_name: str, tool_name: str

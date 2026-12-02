@@ -35,3 +35,14 @@ fn safe_directories_have_no_reason() {
         None
     );
 }
+
+#[test]
+fn dangerous_directory_match_is_case_insensitive_on_windows() {
+    let home = Path::new("C:\\Users\\Tester");
+    let reason = dangerous_directory_reason_at(Path::new("c:\\users\\tester"), home);
+    if cfg!(windows) {
+        assert_eq!(reason.as_deref(), Some("You are in the home directory"));
+    } else {
+        assert_eq!(reason, None);
+    }
+}

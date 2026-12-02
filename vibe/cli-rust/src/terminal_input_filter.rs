@@ -7,11 +7,18 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 const MAX_REPORT_EVENTS: usize = 64;
 const PARTIAL_REPORT_TIMEOUT: Duration = Duration::from_millis(500);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReportKind {
+    Osc,
+    Csi,
+}
+
 #[derive(Default)]
 pub struct TerminalInputFilter {
     pending: Vec<Event>,
     payload: String,
     started: Option<Instant>,
+    kind: Option<ReportKind>,
     program_status_reply: bool,
 }
 
@@ -19,9 +26,11 @@ impl TerminalInputFilter {
     pub fn push(&mut self, event: Event) -> Vec<Event> {
         if self.pending.is_empty() {
             if is_osc_start(&event) {
-                self.pending.push(event);
-                self.payload.push(']');
-                self.started = Some(crate::clock::real_now());
+                self.begin(event, ReportKind::Osc);
+                return Vec::new();
+            }
+            if is_csi_start(&event) {
+                self.begin(event, ReportKind::Csi);
                 return Vec::new();
             }
             return vec![event];
@@ -34,7 +43,7 @@ impl TerminalInputFilter {
             };
         }
 
-        if is_osc_terminator(&event) {
+        if self.kind == Some(ReportKind::Osc) && is_osc_terminator(&event) {
             // OSC 7501 revision 0.3: the reply starts with ?, future fields are ignored.
             self.program_status_reply |= self.payload.starts_with("]7501;?");
             // Report or not, the buffered bytes are terminal noise, never input.
@@ -50,13 +59,27 @@ impl TerminalInputFilter {
             self.clear();
             return vec![event];
         };
-        if self.payload.starts_with("]7501;?") && self.pending.len() + 1 >= MAX_REPORT_EVENTS {
+        if self.kind == Some(ReportKind::Csi) && ('\x40'..='\x7e').contains(&character) {
+            // A CSI sequence ends at its final byte (0x40..=0x7E): mouse and
+            // focus reports an undecoding console forwards as raw keys never
+            // reach the composer as text (upstream #1427).
+            self.clear();
+            return Vec::new();
+        }
+        if self.kind == Some(ReportKind::Osc)
+            && self.payload.starts_with("]7501;?")
+            && self.pending.len() + 1 >= MAX_REPORT_EVENTS
+        {
             // Ignore future reply fields without growing the buffer or leaking them as keys.
             return Vec::new();
         }
         self.payload.push(character);
-        let diverged =
-            self.pending.len() + 1 >= MAX_REPORT_EVENTS || !is_partial_report(&self.payload);
+        let diverged = match self.kind {
+            Some(ReportKind::Osc) => {
+                self.pending.len() + 1 >= MAX_REPORT_EVENTS || !is_partial_report(&self.payload)
+            }
+            _ => self.pending.len() + 1 >= MAX_REPORT_EVENTS,
+        };
         self.pending.push(event);
         if diverged {
             // The payload diverged from a report: the buffered bytes stay
@@ -83,10 +106,21 @@ impl TerminalInputFilter {
         std::mem::take(&mut self.program_status_reply)
     }
 
+    fn begin(&mut self, event: Event, kind: ReportKind) {
+        self.pending.push(event);
+        self.payload.push(match kind {
+            ReportKind::Osc => ']',
+            ReportKind::Csi => '[',
+        });
+        self.kind = Some(kind);
+        self.started = Some(crate::clock::real_now());
+    }
+
     fn clear(&mut self) {
         self.pending.clear();
         self.payload.clear();
         self.started = None;
+        self.kind = None;
     }
 }
 
@@ -101,14 +135,22 @@ fn is_matching_key(event: &Event) -> bool {
 }
 
 fn is_osc_start(event: &Event) -> bool {
+    is_prefixed_report_start(event, ']')
+}
+
+fn is_csi_start(event: &Event) -> bool {
+    is_prefixed_report_start(event, '[')
+}
+
+fn is_prefixed_report_start(event: &Event, introducer: char) -> bool {
     matches!(
         event,
         Event::Key(KeyEvent {
-            code: KeyCode::Char(']'),
+            code: KeyCode::Char(ch),
             modifiers,
             kind: KeyEventKind::Press | KeyEventKind::Repeat,
             ..
-        }) if *modifiers == KeyModifiers::ALT
+        }) if *ch == introducer && *modifiers == KeyModifiers::ALT
     )
 }
 

@@ -134,13 +134,31 @@ fn install_paths_from_receipt(receipt: &str) -> Vec<std::path::PathBuf> {
 
 /// Same file, following the symlinks a shim directory may carry.
 fn paths_same(left: &Path, right: &Path) -> bool {
-    if left == right {
+    if paths_equal(left, right) {
         return true;
     }
     match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
-        (Ok(left), Ok(right)) => left == right,
+        (Ok(left), Ok(right)) => paths_equal(&left, &right),
         _ => false,
     }
+}
+
+/// Same path. `Path::eq` is case-sensitive on every platform, but the Windows
+/// filesystem is case-insensitive, so a receipt or executable path differing
+/// only in casing is the same file there (upstream #1403).
+pub fn paths_equal(left: &Path, right: &Path) -> bool {
+    paths_equal_with(left, right, cfg!(windows))
+}
+
+/// Same comparison over an injected platform, for testability.
+pub fn paths_equal_with(left: &Path, right: &Path, windows: bool) -> bool {
+    if left == right {
+        return true;
+    }
+    windows
+        && left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
 }
 
 /// Component-wise containment, so a sibling directory with a longer name
@@ -148,7 +166,22 @@ fn paths_same(left: &Path, right: &Path) -> bool {
 fn path_within(path: &Path, dir: &Path) -> bool {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    path.starts_with(dir)
+    if path.starts_with(&dir) {
+        return true;
+    }
+    cfg!(windows) && starts_with_dir_ignore_case(&path.to_string_lossy(), &dir.to_string_lossy())
+}
+
+/// Case-insensitive, component-wise `path` under `dir`: the remainder after
+/// the `dir` prefix must be empty or start with a separator. Separators are
+/// interchangeable on Windows, so both sides are compared normalized to `/`.
+pub fn starts_with_dir_ignore_case(path: &str, dir: &str) -> bool {
+    let path = path.replace('\\', "/");
+    let dir = dir.replace('\\', "/");
+    match crate::utils::paths::strip_prefix_ignore_case(&path, &dir) {
+        Some(rest) => rest.is_empty() || rest.starts_with('/'),
+        None => false,
+    }
 }
 
 /// The git source a git-pinned tool install records in its receipt, for the

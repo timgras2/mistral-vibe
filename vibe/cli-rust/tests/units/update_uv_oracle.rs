@@ -80,7 +80,8 @@ fn only_the_recorded_install_matches_the_receipt() {
 
     let receipt = format!(
         "[tool]\nentrypoints = [{{ name = \"vibe\", install-path = \"{}\" }}]\n",
-        shim.display()
+        // A Windows path's backslashes are TOML escapes; escape them.
+        shim.display().to_string().replace('\\', "\\\\")
     );
     // The venv binary and the recorded shim entrypoint match.
     assert!(executable_matches_uv_install(
@@ -121,7 +122,8 @@ fn an_array_of_tables_receipt_layout_matches_its_install_paths() {
     let tool_dir = tempfile::tempdir().unwrap();
     let receipt = format!(
         "[[tool.entrypoints]]\nname = \"vibe\"\ninstall-path = \"{}\"\n",
-        shim.display()
+        // A Windows path's backslashes are TOML escapes; escape them.
+        shim.display().to_string().replace('\\', "\\\\")
     );
     assert!(executable_matches_uv_install(
         &shim,
@@ -216,4 +218,39 @@ fn an_unparsable_bound_latest_or_receipt_blocks_nothing() {
 fn another_tools_requirement_does_not_block() {
     let receipt = "[tool]\nrequirements = [{ name = \"other-tool\", specifier = \"==1.0.0\" }]\n";
     assert_eq!(blocking_pin_from_receipt(receipt, "2.25.7"), None);
+}
+
+#[test]
+fn paths_equal_is_case_insensitive_only_on_windows() {
+    use std::path::Path;
+    use vibe_rs::update_notifier::uv_oracle::paths_equal_with;
+    let a = Path::new("C:\\Users\\Ana\\AppData\\Roaming\\uv\\tools\\mistral-vibe\\vibe.exe");
+    let b = Path::new("c:\\users\\ana\\appdata\\roaming\\uv\\tools\\mistral-vibe\\vibe.exe");
+    // Upstream #1403: on Windows's case-insensitive filesystem these are the
+    // same file, so the uv-receipt detection must not miss it.
+    assert!(paths_equal_with(a, b, true));
+    assert!(!paths_equal_with(a, b, false));
+    assert!(paths_equal_with(a, a, false));
+}
+
+#[test]
+fn windows_containment_ignores_case_but_keeps_components() {
+    use vibe_rs::update_notifier::uv_oracle::starts_with_dir_ignore_case;
+    assert!(starts_with_dir_ignore_case(
+        "C:\\Tools\\mistral-vibe\\vibe.exe",
+        "c:\\tools\\mistral-vibe"
+    ));
+    assert!(starts_with_dir_ignore_case(
+        "c:/tools/mistral-vibe",
+        "C:\\Tools\\MISTRAL-VIBE"
+    ));
+    // A sibling sharing the string prefix is not inside.
+    assert!(!starts_with_dir_ignore_case(
+        "C:\\Tools\\mistral-vibe-extra\\vibe.exe",
+        "c:\\tools\\mistral-vibe"
+    ));
+    assert!(!starts_with_dir_ignore_case(
+        "D:\\vibe.exe",
+        "c:\\tools\\mistral-vibe"
+    ));
 }

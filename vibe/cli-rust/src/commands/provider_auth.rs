@@ -148,15 +148,36 @@ fn sources(view: &Value) -> Vec<Source> {
 
 /// The `$VIBE_HOME/.env` label, home abbreviated to `~`.
 fn env_file_display(path: &str) -> String {
-    let Some(home) = std::env::var_os("HOME")
+    let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| home.to_string_lossy().into_owned())
-    else {
+        .map(|home| home.to_string_lossy().into_owned());
+    env_file_display_with(path, home.as_deref(), cfg!(windows))
+}
+
+/// Same label over an injected home and platform, for testability. On Windows
+/// the prefix match is case-insensitive and both `\` and `/` count as the
+/// separator, so a mixed-separator `.env` path still abbreviates; the label
+/// keeps the conventional `~/` spelling.
+pub fn env_file_display_with(path: &str, home: Option<&str>, windows: bool) -> String {
+    let Some(home) = home.filter(|home| !home.is_empty()) else {
         return path.to_owned();
     };
-    // A separator check keeps a sibling of home from being abbreviated: it
-    // shares the string prefix but is not under home.
-    if path == home || path.starts_with(&format!("{home}{}", std::path::MAIN_SEPARATOR)) {
+    if windows {
+        // Separators are interchangeable on Windows, so compare with both
+        // normalized to `/` (a 1:1 mapping, so indices still line up).
+        let path_n = path.replace('\\', "/");
+        let home_n = home.replace('\\', "/");
+        if path_n.eq_ignore_ascii_case(&home_n) {
+            return "~".to_owned();
+        }
+        // A separator check keeps a sibling of home from being abbreviated:
+        // it shares the string prefix but is not under home.
+        if crate::utils::paths::strip_prefix_ignore_case(&path_n, &format!("{home_n}/")).is_some() {
+            return format!("~/{}", path[home.len() + 1..].replace('\\', "/"));
+        }
+        return path.to_owned();
+    }
+    if path == home || path.starts_with(&format!("{home}/")) {
         return format!("~{}", &path[home.len()..]);
     }
     path.to_owned()

@@ -6,7 +6,11 @@ pub mod detection;
 
 pub fn supported() -> bool {
     use std::io::IsTerminal;
-    cfg!(unix) && std::io::stdout().is_terminal()
+    // Probed on every platform, Windows included: terminals that answer the
+    // OSC 7501 query (Windows Terminal among them) then get program reports,
+    // while conhost/OpenConsole never answer and fall back to the title and
+    // bell heuristics (upstream #1677).
+    std::io::stdout().is_terminal()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

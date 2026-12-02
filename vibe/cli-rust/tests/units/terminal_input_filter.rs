@@ -160,3 +160,46 @@ fn delivers_a_user_key_that_interrupts_a_partial_report() {
     // And the stream is clean for the next key.
     assert_eq!(filter.push(key('x')), [key('x')]);
 }
+
+#[test]
+fn drops_a_raw_csi_mouse_report_and_keeps_following_keys() {
+    // Upstream #1427: a console that does not decode mouse reports forwards
+    // them as raw keys; they must never be typed into the composer.
+    let mut filter = TerminalInputFilter::default();
+    let mut events = vec![modified('[', KeyModifiers::ALT)];
+    events.extend("<0;33;10M".chars().map(key));
+
+    let mut output: Vec<_> = events
+        .into_iter()
+        .flat_map(|event| filter.push(event))
+        .collect();
+    output.extend(filter.push(key('x')));
+
+    assert_eq!(output, [key('x')]);
+}
+
+#[test]
+fn drops_raw_csi_focus_reports() {
+    let mut filter = TerminalInputFilter::default();
+    for payload in ["I", "O"] {
+        let mut events = vec![modified('[', KeyModifiers::ALT)];
+        events.extend(payload.chars().map(key));
+        let output: Vec<_> = events
+            .into_iter()
+            .flat_map(|event| filter.push(event))
+            .collect();
+        assert!(output.is_empty(), "focus report {payload:?} leaked");
+    }
+    assert_eq!(filter.push(key('x')), [key('x')]);
+}
+
+#[test]
+fn delivers_a_user_key_that_interrupts_a_partial_csi_report() {
+    let mut filter = TerminalInputFilter::default();
+    let down = Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+
+    assert!(filter.push(modified('[', KeyModifiers::ALT)).is_empty());
+    assert!(filter.push(key('<')).is_empty());
+    assert_eq!(filter.push(down.clone()), [down]);
+    assert_eq!(filter.push(key('x')), [key('x')]);
+}
